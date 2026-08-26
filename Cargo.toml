@@ -1,0 +1,28 @@
+[package]
+name = "preimages-db"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+repository = "https://github.com/makcandrov/preimages-db"
+homepage = "https://github.com/makcandrov/preimages-db"
+license = "MIT OR Apache-2.0"
+description = "Insert-only embedded database mapping keccak256 images to their preimages, ordered by image."
+keywords = ["keccak256", "preimage", "database", "embedded", "ethereum"]
+categories = ["database-implementations", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[dependencies]
+alloy-primitives = "1"
+alloy-preimages = { git = "https://github.com/makcandrov/alloy-preimages", optional = true }
+bytesklad = { git = "https://github.com/makcandrov/bytesklad" }
+auto_impl = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+alloy-preimages = ["dep:alloy-preimages"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
