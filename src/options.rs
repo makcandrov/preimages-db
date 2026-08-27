@@ -1,4 +1,4 @@
-use bytesklad::{DEFAULT_INDEX_MAP_SIZE, DEFAULT_SEGMENT_SIZE};
+use bytesklad::DEFAULT_INDEX_MAP_SIZE;
 
 /// Default value buckets: the preimage lengths that dominate Ethereum state.
 ///
@@ -36,10 +36,6 @@ pub struct Options {
     /// [`bucket`](Self::bucket).
     pub buckets: Vec<usize>,
 
-    /// Cap on the size of one segment file. See
-    /// [`segment_size`](Self::segment_size).
-    pub segment_size: u64,
-
     /// Upper bound on the index's memory map. See
     /// [`index_map_size`](Self::index_map_size).
     pub index_map_size: u64,
@@ -49,7 +45,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             buckets: DEFAULT_BUCKETS.to_vec(),
-            segment_size: DEFAULT_SEGMENT_SIZE,
             index_map_size: DEFAULT_INDEX_MAP_SIZE,
         }
     }
@@ -113,20 +108,6 @@ impl Options {
         self.with_buckets(record_sizes)
     }
 
-    /// Sets the cap on the size of one segment file, defaulting to
-    /// [`DEFAULT_SEGMENT_SIZE`](crate::DEFAULT_SEGMENT_SIZE).
-    ///
-    /// Larger segments mean fewer, bigger files; smaller ones mean
-    /// finer-grained backup and replication units, and more open file
-    /// descriptors. It is baked into stored pointers, so it is fixed at
-    /// creation.
-    #[inline]
-    #[must_use]
-    pub fn segment_size(mut self, bytes: u64) -> Self {
-        self.segment_size = bytes;
-        self
-    }
-
     /// Sets the upper bound on the index's memory map, defaulting to
     /// [`DEFAULT_INDEX_MAP_SIZE`](crate::DEFAULT_INDEX_MAP_SIZE).
     ///
@@ -141,9 +122,9 @@ impl Options {
     }
 
     pub(crate) fn to_bytesklad(&self) -> bytesklad::Options {
-        bytesklad::Options::new()
-            .buckets(self.buckets.iter().copied())
-            .index_map_size(self.index_map_size)
-            .segment_size(self.segment_size)
+        bytesklad::Options {
+            buckets: self.buckets.clone(),
+            index_map_size: self.index_map_size,
+        }
     }
 }

@@ -7,7 +7,7 @@ use alloy_primitives::{B256, Bytes, keccak256};
 use auto_impl::auto_impl;
 use bytesklad::{DbRO, DbRW, DbRead, DbWrite};
 
-pub use bytesklad::{DEFAULT_INDEX_MAP_SIZE, DEFAULT_SEGMENT_SIZE, Error, Result};
+pub use bytesklad::{DEFAULT_INDEX_MAP_SIZE, Error, Result};
 
 #[cfg(feature = "alloy-preimages")]
 mod alloy_preimages;
@@ -205,13 +205,6 @@ macro_rules! impl_handle {
             #[must_use]
             pub fn buckets(&self) -> &[usize] {
                 self.db.buckets()
-            }
-
-            /// The segment size this database was created with.
-            #[inline]
-            #[must_use]
-            pub fn segment_size(&self) -> u64 {
-                self.db.segment_size()
             }
 
             /// The directory this database lives in.
