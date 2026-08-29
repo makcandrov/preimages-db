@@ -185,9 +185,6 @@ where
     probes.push(B256::ZERO);
     probes.push(B256::repeat_byte(0xff));
 
-    let stored_prefixes: std::collections::HashSet<&[u8]> =
-        oracle.keys().map(|image| &image[..N]).collect();
-
     for probe in probes {
         let expected = oracle
             .range(..=probe)
@@ -206,19 +203,20 @@ where
             "nearest_upper({probe}) with N = {N}"
         );
 
-        // A truncated key cannot tell a stored image apart from a lookup key
-        // that merely shares its prefix, so only ask about keys that are
-        // either stored or land under no stored prefix at all. The synthetic
-        // probes above are deliberately neither.
-        if oracle.contains_key(&probe) || !stored_prefixes.contains(&probe[..N]) {
-            let expected = oracle.get(&probe).cloned();
-            assert_eq!(
-                db.get(&probe)?.map(|v| v.to_vec()),
-                expected,
-                "get({probe}) with N = {N}"
-            );
-            assert_eq!(db.contains(&probe)?, expected.is_some());
-        }
+        // Confirming the hit makes this exact for every probe, including the
+        // `below`/`above` ones, which tie a stored prefix without being the
+        // image that owns it.
+        let expected = oracle.get(&probe).cloned();
+        assert_eq!(
+            db.get(&probe)?.map(|v| v.to_vec()),
+            expected,
+            "get({probe}) with N = {N}"
+        );
+        assert_eq!(
+            db.contains(&probe)?,
+            expected.is_some(),
+            "contains({probe}) with N = {N}"
+        );
     }
 
     Ok(())
@@ -240,4 +238,52 @@ fn differential_truncated() -> Result<()> {
 #[test]
 fn differential_min_key() -> Result<()> {
     differential::<{ preimages_db::MIN_KEY_LEN }>(256, 64)
+}
+
+/// An absent image that ties a stored prefix must be reported absent, not
+/// answered with the entry that happens to own that prefix.
+#[test]
+fn prefix_tie_is_not_a_hit() -> Result<()> {
+    const N: usize = 20;
+    let (_dir, db) = db::<N>();
+
+    for i in 0..64 {
+        db.insert(&image(i), &preimage(i))?;
+    }
+
+    for i in 0..64 {
+        let stored = image(i);
+        for tail in [0x00, 0xff] {
+            let mut probe = stored;
+            probe[N..].fill(tail);
+            if probe == stored {
+                continue;
+            }
+
+            assert_eq!(probe[..N], stored[..N]);
+            assert!(db.get(&probe)?.is_none(), "get({probe}) reported a hit");
+            assert!(!db.contains(&probe)?, "contains({probe}) reported a hit");
+        }
+
+        // The entry that owns the prefix is still reachable.
+        assert_eq!(db.get(&stored)?.unwrap(), Bytes::from(preimage(i)));
+        assert!(db.contains(&stored)?);
+    }
+
+    Ok(())
+}
+
+/// The same probes against an untruncated database, where every one of them is
+/// a plain miss. Pins that the two key lengths agree.
+#[test]
+fn prefix_tie_is_not_a_hit_full_key() -> Result<()> {
+    let (_dir, db) = db::<32>();
+    db.insert(&image(1), &preimage(1))?;
+
+    let mut probe = image(1);
+    probe[20..].fill(0xff);
+    assert_ne!(probe, image(1));
+    assert!(db.get(&probe)?.is_none());
+    assert!(!db.contains(&probe)?);
+    Ok(())
 }

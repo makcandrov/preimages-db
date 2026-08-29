@@ -34,13 +34,13 @@ back exactly.
 
 An index entry is `N + 8` bytes plus node overhead, so `N = 20` takes ~30% off
 the index — the layer that is hit randomly on every read and has to stay
-resident. It costs one keccak256 per *recovered* image, on `first`, `last`,
-`nearest_lower` and `nearest_upper`. `get` and `contains` are given the image,
-recover nothing, and pay nothing.
+resident. It costs one keccak256 per image crossing that boundary: *recovering*
+it on `first`, `last`, `nearest_lower` and `nearest_upper`, and *confirming* it
+on `get` and `contains`.
 
 ### Choosing `N`
 
-Truncation is sound only while no two images share their first `N` bytes.
+Truncation is lossless only while no two images share their first `N` bytes.
 Against the birthday bound, `M` entries collide with probability `M²/2^(8N+1)`:
 
 | `N`    | bits | `M = 2^32` (4·10⁹) | `M = 2^40` (10¹²) |               |
@@ -59,17 +59,24 @@ granted, which is what makes the truncation infallible rather than a checked
 `unwrap`. Generic code repeats the bound, so it is checked under `cargo check`
 rather than deferred to whoever picks a concrete `N`.
 
-Lookups match on the first `N` bytes too, so an *absent* image sharing those
-bytes with a stored one reports a hit. A collision is never reported: `get`
-returns the wrong preimage and the loser of an `insert` is dropped. Debug
-builds re-hash every preimage crossing the boundary, so it fails loudly under
-`cargo test`; release builds skip the check entirely.
+Lookups match on the first `N` bytes too, so a hit off the index is only a
+*candidate*: `get` and `contains` hash the stored preimage back and keep the
+answer only if it is a preimage of the image that was asked for. An absent
+image sharing its prefix with a stored one is therefore reported absent, at
+every `N`, in release builds as much as under `cargo test`.
+
+What `N` buys is not correctness but completeness. Two *stored* images sharing
+a prefix cannot both have a key: the loser of the `insert` is reported as
+already present and dropped, and is missing from every answer afterwards. That
+is the one failure truncation can still cause, and the table above is the
+probability of it ever happening. Debug builds catch it when it does.
 
 ### `N = 32` costs nothing
 
-At `N = 32` the key *is* the image. The re-hashing, the collision checks and
-the fallbacks below all sit behind a const-generic test, so they fold away at
-monomorphization and the handle becomes a direct pass-through to bytesklad.
+At `N = 32` the key *is* the image. The re-hashing, the confirmation and the
+fallbacks below all sit behind a const-generic test, so they fold away at
+monomorphization and the handle becomes a direct pass-through to bytesklad —
+`contains` included, which is an index-only probe again.
 
 ## Ordered lookups
 

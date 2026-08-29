@@ -20,17 +20,17 @@ pub const FULL_KEY_LEN: usize = 32;
 
 /// Shortest stored key this crate will accept, in bytes.
 ///
-/// Truncation stays sound only while no two images share their first `N`
+/// Truncation stays lossless only while no two images share their first `N`
 /// bytes, so `N` is really a security parameter: `8N` bits against the
 /// birthday bound. At `N = 16` that is 128 bits, which keeps the odds of *any*
 /// collision near `2^-65` across four billion entries and near `2^-49` across
 /// a trillion — a database far larger than one that would fit on disk.
 ///
 /// Below 16 the margin erodes quickly: 12 bytes is down to roughly `2^-17` at
-/// a trillion entries, which is no longer a number to bet silent corruption
-/// on, since a collision is not reported — it is simply a wrong answer. So 16
-/// is the floor, and [`DEFAULT_KEY_LEN`] leaves four more bytes of headroom on
-/// top of it.
+/// a trillion entries, which is no longer a number to bet a lost entry on,
+/// since the loser of a collision is dropped on insert and reported absent
+/// from then on. So 16 is the floor, and [`DEFAULT_KEY_LEN`] leaves four more
+/// bytes of headroom on top of it.
 pub const MIN_KEY_LEN: usize = 16;
 
 /// Stored key length used when the `N` parameter is left off a handle.
@@ -171,10 +171,10 @@ macro_rules! impl_handle {
 
             #[doc = concat!("Opens the existing database at `path` for ", $access, ".")]
             ///
-            /// The stored configuration — key length, segment size and bucket
-            /// layout — is read back from the database, so none of it is
-            /// passed in. `N` must be the key length the database was created
-            /// with, or this fails with [`Error::KeyLenMismatch`].
+            /// The stored configuration — key length and bucket layout — is
+            /// read back from the database, so neither is passed in. `N` must
+            /// be the key length the database was created with, or this fails
+            /// with [`Error::KeyLenMismatch`].
             ///
             /// Fails with [`Error::NotInitialized`] if there is no database at
             /// `path`; use [`open_or_create`](Self::open_or_create) to make
@@ -189,8 +189,10 @@ macro_rules! impl_handle {
             /// Creates the database at `path` with `options`, or opens the one
             /// already there and requires its configuration to match.
             ///
-            /// A mismatch fails with [`Error::KeyLenMismatch`],
-            /// [`Error::SegmentSizeMismatch`] or [`Error::BucketsMismatch`].
+            /// A mismatch fails with [`Error::KeyLenMismatch`] or
+            /// [`Error::BucketsMismatch`]. An unusable bucket layout fails
+            /// with [`Error::BucketTooSmall`] or [`Error::TooManyBuckets`];
+            /// see [`Options::bucket`].
             #[inline]
             pub fn open_or_create(path: impl AsRef<Path>, options: &Options) -> Result<Self> {
                 Ok(Self {
@@ -241,25 +243,27 @@ impl_handle!(PreimagesDbRW, DbRW, "reading and writing");
 ///
 /// # Truncated keys
 ///
-/// When the implementor stores truncated keys (`N < 32`), every method here
-/// assumes that no two of the 32-byte values it sees — stored or looked
-/// up — share their first `N` bytes. A collision does not produce an error, it
-/// produces a wrong answer. See [key truncation](crate#key-truncation).
+/// When the implementor stores truncated keys (`N < 32`), the index matches on
+/// the first `N` bytes alone, so every answer here is confirmed against the
+/// preimage before it is handed back — an entry is returned only once it has
+/// hashed to the image it is offered under. No lookup can return a wrong
+/// answer at any `N`. See [key truncation](crate#key-truncation) for what
+/// truncation does still cost.
 #[auto_impl(&, &mut, Arc, Rc, Box)]
 pub trait PreimagesDbRead {
     /// Returns the preimage stored under `image`, or `None` if it is absent.
     ///
-    /// With truncated keys this matches on the first `N` bytes alone, so an
-    /// absent `image` that shares those bytes with a stored one yields that
-    /// other entry's preimage instead of `None`. Debug builds catch it; see
-    /// [key truncation](crate#key-truncation) for the odds.
+    /// With truncated keys the index match is only a candidate, so it is
+    /// hashed back before it is returned: an absent `image` sharing its first
+    /// `N` bytes with a stored one gives `None`, not that other entry's
+    /// preimage. Costs one keccak256 per hit.
     fn get(&self, image: &B256) -> Result<Option<Bytes>>;
 
-    /// Returns whether `image` is present, without reading its preimage.
+    /// Returns whether `image` is present.
     ///
-    /// Carries the same truncated-key caveat as [`get`](Self::get), and in
-    /// release builds it cannot even detect the case, since it never looks at
-    /// the preimage.
+    /// Confirming a hit means reading its preimage and hashing it, so with
+    /// truncated keys this is [`get`](Self::get) without the copy out rather
+    /// than an index-only probe. Only at `N == 32` does it stay off the store.
     fn contains(&self, image: &B256) -> Result<bool>;
 
     /// Returns the number of entries in the database.
@@ -292,6 +296,14 @@ pub trait PreimagesDbRead {
 ///
 /// The database is insert-only: an entry is never overwritten and never
 /// removed.
+///
+/// # Truncated keys
+///
+/// This is the side of a truncated key that re-hashing cannot repair. Two
+/// stored images sharing their first `N` bytes cannot both have a key, so the
+/// second insert is reported as already present and its preimage is dropped;
+/// reads then report that image absent rather than wrong. Debug builds catch
+/// it. See [key truncation](crate#key-truncation) for the odds.
 #[auto_impl(&, &mut, Arc, Rc, Box)]
 pub trait PreimagesDbWrite: PreimagesDbRead {
     /// Inserts one entry, returning `false` if `image` was already present.
@@ -354,18 +366,26 @@ fn to_entry<const N: usize>((key, preimage): ([u8; N], Vec<u8>)) -> (B256, Bytes
     (to_image::<N>(&key, &preimage), Bytes::from(preimage))
 }
 
-/// Panics in debug builds if `preimage` does not hash to `image`, which is how
-/// a prefix collision surfaces.
+/// Whether `preimage` really is a preimage of `image`.
+///
+/// A truncated key matches on `N` bytes, so a hit off the index is only a
+/// candidate until the preimage stored beside it hashes back to the image that
+/// was asked for. At `N == 32` the key already is the image, so this folds to
+/// `true` at monomorphization and no hashing happens.
 #[inline]
-fn debug_check_collision<const N: usize>(image: &B256, preimage: &[u8]) {
-    if N != FULL_KEY_LEN {
-        debug_assert_eq!(
-            keccak256(preimage),
-            *image,
-            "prefix collision: two distinct images share their first {N} bytes, so this database \
-             is answering with the wrong preimage; re-create it with a larger N"
-        );
-    }
+fn confirms<const N: usize>(image: &B256, preimage: &[u8]) -> bool {
+    N == FULL_KEY_LEN || keccak256(preimage) == *image
+}
+
+/// Panics in debug builds if the caller's `image` is not `keccak256(preimage)`,
+/// which is the one thing an insert takes on trust.
+#[inline]
+fn debug_check_image(image: &B256, preimage: &[u8]) {
+    debug_assert_eq!(
+        keccak256(preimage),
+        *image,
+        "image is not the keccak256 of the preimage inserted under it"
+    );
 }
 
 /// The largest `N`-byte prefix below `prefix`, or `None` if it is all zeroes.
@@ -402,22 +422,27 @@ macro_rules! impl_preimages_db_read {
         {
             #[inline]
             fn get(&self, image: &B256) -> Result<Option<Bytes>> {
-                let preimage = self.db.get(prefix(image))?;
-                if let Some(preimage) = &preimage {
-                    debug_check_collision::<N>(image, preimage);
+                let Some(preimage) = self.db.get(prefix(image))? else {
+                    return Ok(None);
+                };
+                if !confirms::<N>(image, &preimage) {
+                    return Ok(None);
                 }
-                Ok(preimage.map(Bytes::from))
+                Ok(Some(Bytes::from(preimage)))
             }
 
             #[inline]
             fn contains(&self, image: &B256) -> Result<bool> {
-                // Reading the value back is what makes the collision check
-                // possible, so debug builds pay for it and release builds go
-                // straight to the index without touching the store.
-                if N != FULL_KEY_LEN && cfg!(debug_assertions) {
-                    Ok(self.get(image)?.is_some())
-                } else {
+                // Confirming a hit means reading the preimage, so a truncated
+                // key has no index-only path left. At `N == 32` there is
+                // nothing to confirm and this folds back to the bare probe.
+                if N == FULL_KEY_LEN {
                     self.db.contains(prefix(image))
+                } else {
+                    Ok(self
+                        .db
+                        .get(prefix(image))?
+                        .is_some_and(|preimage| confirms::<N>(image, &preimage)))
                 }
             }
 
@@ -484,13 +509,14 @@ where
 {
     #[inline]
     fn insert(&self, image: &B256, preimage: &[u8]) -> Result<bool> {
-        debug_check_collision::<N>(image, preimage);
+        debug_check_image(image, preimage);
 
         let inserted = self.db.insert(prefix(image), preimage)?;
 
         // A rejected insert means the prefix was taken. Either it is this same
         // entry again, which is fine, or two images collided and the preimage
-        // is being silently dropped.
+        // is being silently dropped. Reads confirm their hits and so cannot
+        // hand the survivor out in its place, but the loser is gone.
         if N != FULL_KEY_LEN && cfg!(debug_assertions) && !inserted {
             debug_assert_eq!(
                 self.db.get(prefix(image))?.as_deref(),
@@ -510,7 +536,7 @@ where
     ) -> Result<usize> {
         self.db
             .insert_batch(entries.into_iter().map(|(image, preimage)| {
-                debug_check_collision::<N>(image, preimage);
+                debug_check_image(image, preimage);
                 (prefix(image), preimage)
             }))
     }

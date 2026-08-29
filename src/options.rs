@@ -51,10 +51,9 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Returns the default options: [`DEFAULT_BUCKETS`],
-    /// [`DEFAULT_SEGMENT_SIZE`] and [`DEFAULT_INDEX_MAP_SIZE`].
+    /// Returns the default options: [`DEFAULT_BUCKETS`] and
+    /// [`DEFAULT_INDEX_MAP_SIZE`].
     ///
-    /// [`DEFAULT_SEGMENT_SIZE`]: crate::DEFAULT_SEGMENT_SIZE
     /// [`DEFAULT_INDEX_MAP_SIZE`]: crate::DEFAULT_INDEX_MAP_SIZE
     #[inline]
     #[must_use]
@@ -77,9 +76,18 @@ impl Options {
     ///
     /// Preimages of that length are then stored unframed, saving the length
     /// prefix on every one of them. Worth doing for lengths that make up a
-    /// large share of the data set; pointless for rare ones, which cost a
-    /// directory and a segment file each. Declaring the same size twice is a
-    /// no-op.
+    /// large share of the data set; pointless for rare ones, which cost a file
+    /// each. Declaring the same size twice is a no-op.
+    ///
+    /// `record_size` must be seven or more, and at most 254 buckets may be
+    /// declared: preimages of six bytes or fewer ride inside the index entry
+    /// and never reach a bucket. Neither is checked here — a bucket that
+    /// cannot hold anything fails the [`open_or_create`] it is passed to, with
+    /// [`Error::BucketTooSmall`] or [`Error::TooManyBuckets`].
+    ///
+    /// [`open_or_create`]: crate::PreimagesDbRW::open_or_create
+    /// [`Error::BucketTooSmall`]: crate::Error::BucketTooSmall
+    /// [`Error::TooManyBuckets`]: crate::Error::TooManyBuckets
     #[inline]
     #[must_use]
     pub fn bucket(mut self, record_size: usize) -> Self {
