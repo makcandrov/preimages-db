@@ -1,4 +1,4 @@
-use alloy_preimages::{
+use alloy_preimages_core::{
     Image, Preimage, PreimageEntry, PreimageEntryRef, PreimagesProvider, PreimagesWriter,
 };
 

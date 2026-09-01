@@ -13,7 +13,7 @@ readme = "README.md"
 
 [dependencies]
 alloy-primitives = "1"
-alloy-preimages = { git = "https://github.com/makcandrov/alloy-preimages", optional = true }
+alloy-preimages-core = { git = "https://github.com/makcandrov/alloy-preimages", optional = true }
 bytesklad = { git = "https://github.com/makcandrov/bytesklad" }
 auto_impl = "1"
 
@@ -21,7 +21,7 @@ auto_impl = "1"
 tempfile = "3"
 
 [features]
-alloy-preimages = ["dep:alloy-preimages"]
+alloy-preimages = ["dep:alloy-preimages-core"]
 
 [package.metadata.docs.rs]
 all-features = true
