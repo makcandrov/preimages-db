@@ -205,7 +205,7 @@ macro_rules! impl_handle {
             /// See [`Options::bucket`] for what a bucket buys.
             #[inline]
             #[must_use]
-            pub fn buckets(&self) -> &[usize] {
+            pub fn buckets(&self) -> Vec<usize> {
                 self.db.buckets()
             }
 
