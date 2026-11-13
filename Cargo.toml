@@ -2,9 +2,8 @@
 name = "preimages-db"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100"
 repository = "https://github.com/makcandrov/preimages-db"
-homepage = "https://github.com/makcandrov/preimages-db"
 license = "MIT OR Apache-2.0"
 description = "Insert-only embedded database mapping keccak256 images to their preimages, ordered by image."
 keywords = ["keccak256", "preimage", "database", "embedded", "ethereum"]
