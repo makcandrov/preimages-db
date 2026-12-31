@@ -125,7 +125,8 @@ where
 /// A keccak256 preimage database open for reading.
 ///
 /// Any number of readers may run concurrently with each other and with a
-/// [`PreimagesDbRW`], in this or in other processes.
+/// [`PreimagesDbRW`], each in a process of its own. Within one process a
+/// path is open once, through a single handle shared between threads.
 ///
 /// `N` is the number of leading image bytes kept on disk; see
 /// [key truncation](crate#key-truncation) for how to choose it.
@@ -170,10 +171,10 @@ macro_rules! impl_handle {
 
             #[doc = concat!("Opens the existing database at `path` for ", $access, ".")]
             ///
-            /// The stored configuration — key length and bucket layout — is
-            /// read back from the database, so neither is passed in. `N` must
-            /// be the key length the database was created with, or this fails
-            /// with [`Error::KeyLenMismatch`].
+            /// The stored configuration — key length, bucket layout and index
+            /// map size — is read back from the database, so none of it is
+            /// passed in. `N` must be the key length the database was created
+            /// with, or this fails with [`Error::KeyLenMismatch`].
             ///
             /// Fails with [`Error::NotInitialized`] if there is no database at
             /// `path`; use [`open_or_create`](Self::open_or_create) to make
@@ -248,6 +249,9 @@ impl_handle!(PreimagesDbRW, DbRW, "reading and writing");
 /// hashed to the image it is offered under. No lookup can return a wrong
 /// answer at any `N`. See [key truncation](crate#key-truncation) for what
 /// truncation does still cost.
+///
+/// The same hash doubles as an integrity check: a stored preimage that does
+/// not hash to its own key fails the lookup with [`Error::Corrupt`].
 #[auto_impl(&, &mut, Arc, Rc, Box)]
 pub trait PreimagesDbRead {
     /// Returns the preimage stored under `image`, or `None` if it is absent.
@@ -323,6 +327,9 @@ pub trait PreimagesDbWrite: PreimagesDbRead {
     ///
     /// Each `image` is trusted to be `keccak256(preimage)`; that is only
     /// checked in debug builds.
+    ///
+    /// `entries` must not write to this database while it is being drained:
+    /// an insert from within it fails with [`Error::NestedBatch`].
     fn insert_batch<'a>(
         &self,
         entries: impl IntoIterator<Item = (&'a B256, &'a [u8])>,
@@ -351,29 +358,44 @@ pub trait PreimagesDbWrite: PreimagesDbRead {
 /// A truncated key cannot carry the whole image, but the preimage can: it
 /// hashes back to it. At `N == 32` the key already *is* the image, so this
 /// const-folds to a copy and no hashing happens.
+///
+/// The hash must at least agree with the key it was stored under. One that
+/// does not was never written by an insert given a true image: the store and
+/// the index have come apart, and the entry is reported as corrupt rather
+/// than as absent.
 #[inline]
-fn to_image<const N: usize>(key: &[u8; N], preimage: &[u8]) -> B256 {
+fn to_image<const N: usize>(key: &[u8; N], preimage: &[u8]) -> Result<B256> {
     if N == FULL_KEY_LEN {
-        B256::from_slice(key)
-    } else {
-        keccak256(preimage)
+        return Ok(B256::from_slice(key));
     }
+    let image = keccak256(preimage);
+    if image[..N] != key[..] {
+        return Err(Error::Corrupt {
+            file: "store",
+            reason: "preimage does not hash to the key it is stored under",
+        });
+    }
+    Ok(image)
 }
 
 #[inline]
-fn to_entry<const N: usize>((key, preimage): ([u8; N], Vec<u8>)) -> (B256, Bytes) {
-    (to_image::<N>(&key, &preimage), Bytes::from(preimage))
+fn to_entry<const N: usize>((key, preimage): ([u8; N], Vec<u8>)) -> Result<(B256, Bytes)> {
+    Ok((to_image::<N>(&key, &preimage)?, Bytes::from(preimage)))
 }
 
-/// Whether `preimage` really is a preimage of `image`.
+/// Whether `preimage`, found under the prefix of `image`, really is a preimage
+/// of it.
 ///
 /// A truncated key matches on `N` bytes, so a hit off the index is only a
 /// candidate until the preimage stored beside it hashes back to the image that
 /// was asked for. At `N == 32` the key already is the image, so this folds to
 /// `true` at monomorphization and no hashing happens.
 #[inline]
-fn confirms<const N: usize>(image: &B256, preimage: &[u8]) -> bool {
-    N == FULL_KEY_LEN || keccak256(preimage) == *image
+fn confirms<const N: usize>(image: &B256, preimage: &[u8]) -> Result<bool>
+where
+    KeyLen<N>: ValidKeyLen,
+{
+    Ok(N == FULL_KEY_LEN || to_image(prefix::<N>(image), preimage)? == *image)
 }
 
 /// Panics in debug builds if the caller's `image` is not `keccak256(preimage)`,
@@ -424,7 +446,7 @@ macro_rules! impl_preimages_db_read {
                 let Some(preimage) = self.db.get(prefix(image))? else {
                     return Ok(None);
                 };
-                if !confirms::<N>(image, &preimage) {
+                if !confirms::<N>(image, &preimage)? {
                     return Ok(None);
                 }
                 Ok(Some(Bytes::from(preimage)))
@@ -438,10 +460,10 @@ macro_rules! impl_preimages_db_read {
                 if N == FULL_KEY_LEN {
                     self.db.contains(prefix(image))
                 } else {
-                    Ok(self
-                        .db
-                        .get(prefix(image))?
-                        .is_some_and(|preimage| confirms::<N>(image, &preimage)))
+                    match self.db.get(prefix(image))? {
+                        Some(preimage) => confirms::<N>(image, &preimage),
+                        None => Ok(false),
+                    }
                 }
             }
 
@@ -452,18 +474,19 @@ macro_rules! impl_preimages_db_read {
 
             #[inline]
             fn first(&self) -> Result<Option<(B256, Bytes)>> {
-                Ok(self.db.first()?.map(to_entry))
+                self.db.first()?.map(to_entry).transpose()
             }
 
             #[inline]
             fn last(&self) -> Result<Option<(B256, Bytes)>> {
-                Ok(self.db.last()?.map(to_entry))
+                self.db.last()?.map(to_entry).transpose()
             }
 
             fn nearest_lower(&self, image: &B256) -> Result<Option<(B256, Bytes)>> {
-                let Some(entry) = self.db.nearest_lower(prefix(image))?.map(to_entry) else {
+                let Some(entry) = self.db.nearest_lower(prefix(image))? else {
                     return Ok(None);
                 };
+                let entry = to_entry(entry)?;
 
                 // The match is the answer unless its key tied with the query
                 // prefix and its full image overshot. A tie needs the query to
@@ -478,13 +501,14 @@ macro_rules! impl_preimages_db_read {
                 let Some(lower) = decrement(*prefix(image)) else {
                     return Ok(None);
                 };
-                Ok(self.db.nearest_lower(&lower)?.map(to_entry))
+                self.db.nearest_lower(&lower)?.map(to_entry).transpose()
             }
 
             fn nearest_upper(&self, image: &B256) -> Result<Option<(B256, Bytes)>> {
-                let Some(entry) = self.db.nearest_upper(prefix(image))?.map(to_entry) else {
+                let Some(entry) = self.db.nearest_upper(prefix(image))? else {
                     return Ok(None);
                 };
+                let entry = to_entry(entry)?;
 
                 if N == FULL_KEY_LEN || entry.0 >= *image {
                     return Ok(Some(entry));
@@ -493,7 +517,7 @@ macro_rules! impl_preimages_db_read {
                 let Some(upper) = increment(*prefix(image)) else {
                     return Ok(None);
                 };
-                Ok(self.db.nearest_upper(&upper)?.map(to_entry))
+                self.db.nearest_upper(&upper)?.map(to_entry).transpose()
             }
         }
     };

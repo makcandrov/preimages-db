@@ -114,7 +114,7 @@ let options = Options::new().bucket(20);
 
 | Type              | Access         | Concurrency                                    |
 | ----------------- | -------------- | ---------------------------------------------- |
-| [`PreimagesDbRO`] | read           | any number, in any process                     |
+| [`PreimagesDbRO`] | read           | one per process, in any number of processes    |
 | [`PreimagesDbRW`] | read and write | one per path, process-wide lock; `Send + Sync` |
 
 Operations live on the [`PreimagesDbRead`] and [`PreimagesDbWrite`] traits,

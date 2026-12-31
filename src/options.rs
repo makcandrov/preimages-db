@@ -11,9 +11,9 @@ pub const DEFAULT_BUCKETS: &[usize] = &[32, 64];
 /// Passed to [`PreimagesDbRW::open_or_create`] and
 /// [`PreimagesDbRO::open_or_create`], which create a database with exactly
 /// this configuration when there is none at the path, and otherwise require
-/// the one already there to match it. None of it is needed to open a database
-/// that exists: [`PreimagesDbRW::open`] and [`PreimagesDbRO::open`] read the
-/// whole configuration back from disk.
+/// the buckets of the one already there to match it. None of it is needed to
+/// open a database that exists: [`PreimagesDbRW::open`] and
+/// [`PreimagesDbRO::open`] read the whole configuration back from disk.
 ///
 /// ```no_run
 /// use preimages_db::{Options, PreimagesDbRW};
@@ -120,8 +120,11 @@ impl Options {
     /// [`DEFAULT_INDEX_MAP_SIZE`](crate::DEFAULT_INDEX_MAP_SIZE).
     ///
     /// This reserves address space, not disk. Unlike the other settings it is
-    /// not part of the stored configuration, so it is never matched against
-    /// disk and may differ between opens.
+    /// never matched against disk: a writer's `open_or_create` applies the
+    /// bound it is given, and the database remembers it for `open`.
+    ///
+    /// On Windows a writer is charged 1/512 of the bound against the system
+    /// commit limit for as long as it is open: 8 GiB at the default.
     #[inline]
     #[must_use]
     pub fn index_map_size(mut self, bytes: u64) -> Self {

@@ -7,12 +7,18 @@ use preimages_db::{
 };
 use tempfile::TempDir;
 
+// On Windows an open writer is charged 1/512 of its index map against the
+// system commit limit: 8 GiB at the default size, for every test running.
+fn options() -> Options {
+    Options::default().index_map_size(1 << 30)
+}
+
 fn db<const N: usize>() -> (TempDir, PreimagesDbRW<N>)
 where
     KeyLen<N>: ValidKeyLen,
 {
     let dir = TempDir::new().unwrap();
-    let db = PreimagesDbRW::<N>::open_or_create(dir.path(), &Options::new()).unwrap();
+    let db = PreimagesDbRW::<N>::open_or_create(dir.path(), &options()).unwrap();
     (dir, db)
 }
 
@@ -105,7 +111,7 @@ fn empty_database() -> Result<()> {
 fn reopen_read_only() -> Result<()> {
     let dir = TempDir::new().unwrap();
     {
-        let db = PreimagesDbRW::<20>::open_or_create(dir.path(), &Options::new())?;
+        let db = PreimagesDbRW::<20>::open_or_create(dir.path(), &options())?;
         db.insert_preimage(b"persisted")?;
     }
     let db = PreimagesDbRO::<20>::open(dir.path())?;
@@ -120,7 +126,7 @@ fn reopen_read_only() -> Result<()> {
 #[test]
 fn declared_buckets_are_stored() -> Result<()> {
     let dir = TempDir::new().unwrap();
-    let options = Options::new().bucket(20);
+    let options = options().bucket(20);
     let db = PreimagesDbRW::<20>::open_or_create(dir.path(), &options)?;
     assert_eq!(db.buckets(), [32, 64, 20]);
     assert_eq!(db.path(), dir.path());
@@ -285,5 +291,54 @@ fn prefix_tie_is_not_a_hit_full_key() -> Result<()> {
     assert_ne!(probe, image(1));
     assert!(db.get(&probe)?.is_none());
     assert!(!db.contains(&probe)?);
+    Ok(())
+}
+
+/// A stored preimage that no longer hashes to the key it sits under must fail
+/// the lookup, not pass for an absent entry.
+#[test]
+fn damaged_preimage_is_reported_as_corruption() -> Result<()> {
+    use preimages_db::Error;
+
+    let dir = TempDir::new().unwrap();
+    {
+        let db = PreimagesDbRW::<20>::open_or_create(dir.path(), &options())?;
+        // One preimage per bucket shape: 32 and 64 bytes unframed, 45 framed.
+        for len in [32usize, 64, 45] {
+            db.insert_preimage(&vec![len as u8; len])?;
+        }
+    }
+
+    for name in [
+        "sized-0000000032.bucket",
+        "sized-0000000064.bucket",
+        "unsized.bucket",
+    ] {
+        let path = dir.path().join("store").join(name);
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 0x01;
+        std::fs::write(&path, bytes).unwrap();
+    }
+
+    let db = PreimagesDbRO::<20>::open(dir.path())?;
+    for len in [32usize, 64, 45] {
+        let image = keccak256(vec![len as u8; len]);
+        assert!(matches!(db.get(&image), Err(Error::Corrupt { .. })));
+        assert!(matches!(db.contains(&image), Err(Error::Corrupt { .. })));
+        assert!(matches!(
+            db.nearest_lower(&image),
+            Err(Error::Corrupt { .. })
+        ));
+        assert!(matches!(
+            db.nearest_upper(&image),
+            Err(Error::Corrupt { .. })
+        ));
+    }
+    assert!(matches!(db.first(), Err(Error::Corrupt { .. })));
+    assert!(matches!(db.last(), Err(Error::Corrupt { .. })));
+
+    // An image that is simply not there is still a plain miss.
+    assert!(db.get(&image(7))?.is_none());
+    assert!(!db.contains(&image(7))?);
     Ok(())
 }
